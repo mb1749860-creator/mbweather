@@ -47,6 +47,3 @@ body { background: var(--ds-page); }
 .mb-head-code { font-size: 34px; font-weight: 700; letter-spacing: 1px; line-height: 1.1; }
 .mb-head-name { font-size: 20px; font-weight: 600; margin-top: 4px; line-height: 1.25; }
 .mb-head-sub { font-size: 14px; color: var(--ds-ink-2); margin-top: 2px; }
-
-.mb-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 4px; }
-.mb-link { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
