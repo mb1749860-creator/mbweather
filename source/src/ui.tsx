@@ -1,0 +1,10 @@
+import React from 'react';
+export const FileCard = ({ children }: any) => <main className="ui-card">{children}</main>;
+export const Header = ({ title, fact, intro }: any) => <header className="ui-head"><h1>{title}</h1>{fact && <p className="ui-fact">{fact}</p>}{intro && <p className="ui-intro">{intro}</p>}</header>;
+export const Group = ({ label, heading, children }: any) => <section className="ui-group">{label && (heading ? <h2>{label}</h2> : <div className="ui-label">{label}</div>)}{children}</section>;
+export const Caption = ({ children }: any) => <p className="ui-caption">{children}</p>;
+export const Closing = ({ children }: any) => <p className="ui-closing">{children}</p>;
+export const Callout = ({ title, tone, children }: any) => <div className={`ui-callout ${tone || ''}`}><strong>{title}</strong><div>{children}</div></div>;
+export const FileButton = ({ variant, compact, children, ...p }: any) => <button type="button" className={`ui-btn ${variant || 'solid'} ${compact ? 'compact' : ''}`} {...p}>{children}</button>;
+export const TextField = ({ label, value, onChange }: any) => <label className="ui-field"><span>{label}</span><input value={value} onChange={e => onChange(e.target.value)} autoCapitalize="characters" autoComplete="off" spellCheck={false} /></label>;
+export const Facts = ({ items }: any) => <dl className="ui-facts">{items.map((it: any, i: number) => <div key={i}><dt>{it.label}</dt><dd>{it.value}</dd></div>)}</dl>;

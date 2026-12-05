@@ -1,0 +1,224 @@
+import React, { useState, useEffect } from 'react';
+import { Callout, Caption, Closing, FileButton, FileCard, Group, Header, TextField, Facts } from './ui';
+import { decodeMetar, atisCard, Lang } from './decode';
+import { decodeTafFull, tafIssued, tafValidEnd, stampToDate } from './taf';
+import { magVar } from './wmm';
+import { Sky } from './sky';
+
+type Result = { icao: string; metar: string | null; taf: string | null; error?: string };
+
+async function getText(url: string): Promise<string> {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(String(r.status));
+    return (await r.text()).trim();
+}
+
+const utcDay = (d: Date) => d.toISOString().slice(0, 10);
+
+async function fetchTaf(icao: string): Promise<string | null> {
+    const now = new Date();
+    const urls = ['', `&date=${utcDay(now)}`].map(q => `https://api.met.no/weatherapi/tafmetar/1.0/taf.txt?icao=${icao}${q}`);
+    const rs = await Promise.allSettled(urls.map(getText));
+    const lines: string[] = [];
+    let anyOk = false;
+    for (const r of rs) if (r.status === 'fulfilled') { anyOk = true; lines.push(...r.value.split('\n').map(l => l.trim()).filter(l => l.includes(icao))); }
+    if (!anyOk) throw new Error('net');
+    let best: string | null = null, bt = -1;
+    for (const l of lines) { const t = tafIssued(l, now)?.getTime() ?? 0; if (t >= bt) { bt = t; best = l; } }
+    return best;
+}
+
+async function lookup(icao: string): Promise<Result> {
+    const [m, t] = await Promise.allSettled([
+        getText(`https://metar.vatsim.net/${icao}`),
+        fetchTaf(icao),
+    ]);
+    const metar = m.status === 'fulfilled' && m.value.startsWith(icao) ? m.value.split('\n')[0] : null;
+    const taf = t.status === 'fulfilled' ? t.value : null;
+    if (!metar && !taf) {
+        const net = m.status === 'rejected' && t.status === 'rejected';
+        return { icao, metar, taf, error: net ? 'NET' : 'NONE' };
+    }
+    return { icao, metar, taf };
+}
+
+type ArchRow = { t: number; raw: string };
+async function fetchArchive(icao: string, latest: string | null): Promise<ArchRow[]> {
+    const now = new Date();
+    const y = new Date(now.getTime() - 86400000);
+    const qs = ['', `&date=${utcDay(now)}`, `&date=${utcDay(y)}`];
+    const rs = await Promise.allSettled(qs.map(q => getText(`https://api.met.no/weatherapi/tafmetar/1.0/metar.txt?icao=${icao}${q}`)));
+    const lines: string[] = latest ? [latest] : [];
+    for (const r of rs) if (r.status === 'fulfilled') lines.push(...r.value.split('\n'));
+    const seen = new Set<string>();
+    const rows: ArchRow[] = [];
+    for (const l0 of lines) {
+        const l = l0.trim().replace(/=$/, '').replace(/^(METAR|SPECI)\s+/, '');
+        const m = /^([A-Z0-9]{4}) (\d{2})(\d{2})(\d{2})Z/.exec(l);
+        if (!m || m[1] !== icao) continue;
+        const key = l.split(' ').slice(0, 2).join(' ');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        rows.push({ t: stampToDate(Number(m[2]), Number(m[3]), Number(m[4]), now).getTime(), raw: l });
+    }
+    return rows.sort((a, b) => b.t - a.t);
+}
+
+type Station = { icao: string; name: string; lat: number; lon: number; elev: number | null; iata: string; country: string; city: string };
+type Extra = { tz: string; sunrise: string; sunset: string } | null;
+
+async function fetchStation(icao: string): Promise<{ st: Station | null; extra: Extra }> {
+    const all = (await import('./data/airports.json')).default as unknown as (string | number | null)[][];
+    const r = all.find(a => a[0] === icao);
+    if (!r) return { st: null, extra: null };
+    const st: Station = { icao, name: String(r[1]), lat: Number(r[2]), lon: Number(r[3]), elev: r[4] === null ? null : Number(r[4]), iata: String(r[5] || ''), country: String(r[6] || ''), city: String(r[7] || '') };
+    let extra: Extra = null;
+    try {
+        const j = JSON.parse(await getText(`https://api.open-meteo.com/v1/forecast?latitude=${st.lat}&longitude=${st.lon}&daily=sunrise,sunset&forecast_days=1&timezone=auto`));
+        extra = { tz: j.timezone, sunrise: String(j.daily.sunrise[0]).slice(11, 16), sunset: String(j.daily.sunset[0]).slice(11, 16) };
+    } catch { /* optional */ }
+    return { st, extra };
+}
+
+const fmtCoord = (v: number, pos: string, neg: string) => `${Math.abs(v).toFixed(3)}° ${v >= 0 ? pos : neg}`;
+const hhmm = (ms: number) => { const d = new Date(ms); return `${String(d.getUTCDate()).padStart(2, '0')} ${d.toISOString().slice(11, 16)}Z`; };
+
+const CAT: Record<string, string> = { VFR: 'VFR', MVFR: 'MVFR', IFR: 'IFR', LIFR: 'LIFR' };
+const SAMPLES = ['HECA', 'HEGN', 'HESH', 'HEAX', 'OMDB', 'EGLL', 'KJFK'];
+
+export function App() {
+    const [code, setCode] = useState('HECA');
+    const [res, setRes] = useState<Result | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [asked, setAsked] = useState('');
+    const [lang, setLang] = useState<Lang>('en');
+    const [arch, setArch] = useState<ArchRow[] | null>(null);
+    const [archAll, setArchAll] = useState(false);
+    const [sta, setSta] = useState<{ st: Station | null; extra: Extra } | null>(null);
+    const en = lang === 'en';
+    const [now, setNow] = useState(Date.now());
+    useEffect(() => { const i = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(i); }, []);
+    const tt = (a: string, b: string) => (en ? a : b);
+
+    const go = async (c?: string) => {
+        const icao = (c ?? code).trim().toUpperCase();
+        setCode(icao);
+        if (!/^[A-Z0-9]{4}$/.test(icao)) { setRes({ icao, metar: null, taf: null, error: 'BAD' }); return; }
+        setBusy(true); setAsked(icao);
+        setArch(null); setSta(null); setArchAll(false);
+        try {
+            const r = await lookup(icao);
+            setRes(r);
+            void fetchArchive(icao, r.metar).then(setArch).catch(() => setArch([]));
+            void fetchStation(icao).then(setSta).catch(() => setSta({ st: null, extra: null }));
+        } finally { setBusy(false); }
+    };
+
+    const dm = res?.metar ? decodeMetar(res.metar, lang) : null;
+    const card = res?.metar ? atisCard(res.metar, res.icao) : null;
+    const dt = res?.taf ? decodeTafFull(res.taf, lang) : null;
+    const tafEnd = res?.taf ? tafValidEnd(res.taf, new Date()) : null;
+    const tafIss = res?.taf ? tafIssued(res.taf, new Date()) : null;
+    const tafExpired = !!tafEnd && tafEnd.getTime() < Date.now();
+    const mm = res?.metar ? /\b(\d{2})(\d{2})(\d{2})Z\b/.exec(res.metar) : null;
+    const metarT = mm ? stampToDate(Number(mm[1]), Number(mm[2]), Number(mm[3]), new Date(now)).getTime() : null;
+    const ageMin = metarT === null ? null : Math.max(0, Math.floor((now - metarT) / 60000));
+    const ageTxt = ageMin === null ? '' : ageMin >= 120 ? `${Math.floor(ageMin / 60)} h ${ageMin % 60} min` : `${ageMin} min`;
+    const tz = sta?.extra?.tz;
+    const clock = (zone?: string) => new Intl.DateTimeFormat('en-GB', { timeZone: zone ?? 'UTC', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(now));
+    const dayOf = (zone?: string) => new Intl.DateTimeFormat('en-GB', { timeZone: zone ?? 'UTC', weekday: 'short', day: '2-digit', month: 'short' }).format(new Date(now));
+    const rows = arch ? (archAll ? arch : arch.slice(0, 24)) : [];
+
+    const errText = res?.error === 'NET' ? tt('Could not reach the data source. Try again in a moment.', 'تعذّر الاتصال بمصدر البيانات. جرّب تاني بعد شوية.')
+        : res?.error === 'BAD' ? tt('Enter a 4-letter ICAO code, e.g. HECA.', 'اكتب كود ICAO من 4 حروف، مثل HECA.')
+        : tt('No METAR or TAF found for this code. Check it is a 4-letter ICAO code (e.g. HECA).', 'مفيش METAR ولا TAF للكود ده. تأكد إنه كود ICAO من 4 حروف (مثلاً HECA).');
+
+    return <FileCard>
+        <div className="mb-wrap"><Sky /><div className="mb-panel">
+        <Header title="M.B Weather" fact={tt('Live METAR and TAF for any airport', 'METAR و TAF لأي مطار')} intro={tt('Enter an ICAO airport code and tap Search. Data is live from meteorological sources.', 'اكتب كود المطار (ICAO) واضغط بحث. البيانات مباشرة من مصادر الأرصاد الجوية.')} />
+        <div className="mb-credit" dir="ltr">Made by Mohamed Belal</div>
+        <div className="mb-lang"><FileButton variant="ghost" compact onClick={() => setLang(en ? 'ar' : 'en')}>{en ? 'عربي' : 'English'}</FileButton></div>
+        <Group label={tt('Search', 'بحث')}>
+            <div className="mb-search" onKeyDown={e => { if (e.key === 'Enter') void go(); }}>
+                <TextField label="ICAO" value={code} onChange={(v: string) => setCode(v.toUpperCase().slice(0, 4))} />
+                <FileButton onClick={() => { void go(); }} disabled={busy}>{busy ? '...' : tt('Search', 'بحث')}</FileButton>
+            </div>
+            <div className="mb-chips">{SAMPLES.map(s => <FileButton key={s} variant="ghost" compact onClick={() => { void go(s); }}>{s}</FileButton>)}</div>
+        </Group>
+        {res && !res.error && <div className="mb-head" dir="ltr">
+            <div className="mb-head-code">{res.icao}{sta?.st && sta.st.icao === res.icao && sta.st.iata ? `/${sta.st.iata}` : ''}</div>
+            {sta?.st && sta.st.icao === res.icao && <>
+                <div className="mb-head-name">{sta.st.name}</div>
+                {(sta.st.city || sta.st.country) && <div className="mb-head-sub">{[sta.st.city, sta.st.country].filter(Boolean).join(', ')}</div>}
+            </>}
+        </div>}
+        {res && !res.error && <div className="mb-time" dir="ltr">
+            <div className="mb-clocks">
+                <div className="mb-clk"><div className="mb-clk-l">{tt('STATION LOCAL', 'محلي للمحطة')}</div><div className="mb-clk-t">{tz ? clock(tz) : '--:--:--'}</div><div className="mb-clk-d">{tz ? `${dayOf(tz)} · ${tz}` : tt('loading...', 'جاري التحميل...')}</div></div>
+                <div className="mb-clk"><div className="mb-clk-l">UTC (Z)</div><div className="mb-clk-t">{clock()}</div><div className="mb-clk-d">{dayOf()}</div></div>
+            </div>
+            <div className="mb-metar-age">{metarT === null ? tt('METAR issue time: not available', 'وقت إصدار METAR: غير متاح') : <>{tt('METAR issued', 'METAR صدر')} <strong>{hhmm(metarT)}</strong> · <strong className={ageMin! > 60 ? 'mb-old' : ''}>{ageTxt} {tt('old', 'مضت')}</strong></>}</div>
+        </div>}
+        {res?.error && <Callout title={tt('No result', 'مفيش نتيجة')} tone="warning">{errText}</Callout>}
+        {card && <Group label={`${res!.icao} (ATIS-style)`} heading>
+            <Facts items={[
+                { label: 'Wind speed / direction', value: card.wind },
+                { label: 'Visibility', value: card.vis },
+                { label: 'Cloud', value: card.cloud },
+                { label: 'Temperature', value: card.temp },
+                { label: 'Dewpoint', value: card.dew },
+                { label: 'QNH', value: card.qnh },
+                { label: 'R/W in use', value: card.rwy },
+            ]} />
+            <Caption>{tt('From the latest METAR. Runway is not part of a METAR; the estimate uses wind only and is not the runway ATC is using.', 'من آخر METAR. المدرج مش جزء من الـMETAR؛ التقدير بالرياح بس ومش المدرج الفعلي من ATC.')}</Caption>
+        </Group>}
+        {dm && <Group label={`METAR ${res!.icao}`} heading>
+            {dm.cat && <p className="mb-cat">{tt('Flight category (estimate)', 'تصنيف الطيران (تقدير)')}: <strong>{CAT[dm.cat]}</strong></p>}
+            <pre className="mb-raw">{res!.metar}</pre>
+            <div dir={en ? 'ltr' : 'rtl'}><Facts items={dm.items} /></div>
+        </Group>}
+        {res && !res.error && !res.metar && <Callout title={tt('METAR not available', 'METAR غير متاح')} tone="warning">{tt(`No recent METAR for ${res.icao} from the source.`, `مفيش METAR حديث لـ ${res.icao} من المصدر.`)}</Callout>}
+        {dt && <Group label={`TAF ${res!.icao}`} heading>
+            <pre className="mb-raw">{res!.taf}</pre>
+            {tafExpired && <Callout title={tt('TAF has expired', 'الـTAF انتهت صلاحيته')} tone="warning">{tt('The newest TAF found is past its validity period. A newer one may exist at the official source.', 'آخر TAF لاقيناه عدّت مدة صلاحيته. ممكن يكون فيه أحدث منه في المصدر الرسمي.')}</Callout>}
+            <div dir={en ? 'ltr' : 'rtl'}>
+                {dt.header.length > 0 && <Facts items={dt.header} />}
+                {dt.groups.map((g, i) => <div key={i} className={`mb-tg mb-tg-${g.kind.split(' ')[0].replace(/\d+/g, '').toLowerCase() || 'prob'}`}>
+                    <div className="mb-tg-head"><strong>{g.title}</strong>{g.window && <span className="mb-tg-win">{g.window}</span>}</div>
+                    {g.items.length ? <Facts items={g.items} /> : <p className="mb-muted">{tt('No elements decoded in this group. See the raw text.', 'مفيش عناصر اتفكت في المجموعة دي. راجع النص الخام.')}</p>}
+                </div>)}
+            </div>
+            {tafIss && <Caption>{tt(`Issued ${hhmm(tafIss.getTime())}. All times UTC.`, `صدر ${hhmm(tafIss.getTime())}. كل الأوقات UTC.`)}</Caption>}
+        </Group>}
+        {res && !res.error && !res.taf && <Callout title={tt('TAF not available', 'TAF غير متاح')} tone="warning">{tt(`No TAF for ${res.icao}. Not every airport issues one.`, `مفيش TAF لـ ${res.icao} (مش كل المطارات بتصدر TAF).`)}</Callout>}
+        {arch && res && !res.error && <Group label={`${tt('METAR archive', 'أرشيف METAR')} ${res.icao}`} heading>
+            {arch.length === 0 ? <p className="mb-muted">{tt('No past reports found for this station.', 'مفيش تقارير سابقة للمحطة دي.')}</p> : <div dir="ltr">
+                {rows.map(r => { const c = atisCard(r.raw, res.icao); const d = decodeMetar(r.raw, 'en'); const w = d.items.find(x => x.label === 'Weather');
+                    return <div key={r.t} className="mb-ar">
+                        <div className="mb-ar-top"><strong>{hhmm(r.t)}</strong>{d.cat && <span className={`mb-pill mb-${d.cat.toLowerCase()}`}>{d.cat}</span>}</div>
+                        <div className="mb-ar-sum">{c.wind} · {c.vis} · {c.cloud}{w ? ` · ${w.value}` : ''} · {c.temp} / {c.dew} · {c.qnh}</div>
+                        <div className="mb-ar-raw">{r.raw}</div>
+                    </div>; })}
+            </div>}
+            {arch.length > 24 && !archAll && <FileButton variant="ghost" compact onClick={() => setArchAll(true)}>{tt(`Show all ${arch.length} reports`, `اعرض كل الـ${arch.length} تقرير`)}</FileButton>}
+            <Caption>{tt(`${arch.length} reports, newest first, UTC. The free source keeps only about the last 2 days.`, `${arch.length} تقرير، الأحدث أولاً، UTC. المصدر المجاني بيحتفظ بآخر يومين تقريباً.`)}</Caption>
+        </Group>}
+        {sta && res && !res.error && <Group label={`${tt('Station information', 'معلومات المحطة')} ${res.icao}`} heading>
+            {sta.st ? (() => { const st = sta.st; const mv = magVar(st.lat, st.lon); const ex = sta.extra;
+                const loc = ex ? new Intl.DateTimeFormat('en-GB', { timeZone: ex.tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()) : '';
+                const off = ex ? (new Intl.DateTimeFormat('en-US', { timeZone: ex.tz, timeZoneName: 'shortOffset' }).formatToParts(new Date()).find(p => p.type === 'timeZoneName')?.value ?? '') : '';
+                return <div dir={en ? 'ltr' : 'rtl'}><Facts items={[
+                    { label: tt('Airport', 'المطار'), value: `${st.name}${st.iata ? ` (${st.iata})` : ''}` },
+                    { label: tt('Location', 'الموقع'), value: [st.city, st.country].filter(Boolean).join(', ') || 'N/A' },
+                    { label: tt('Coordinates', 'الإحداثيات'), value: `${fmtCoord(st.lat, 'N', 'S')} / ${fmtCoord(st.lon, 'E', 'W')}` },
+                    { label: tt('Elevation', 'الارتفاع'), value: st.elev === null ? 'N/A' : `${st.elev} ft / ${Math.round(st.elev * 0.3048)} m` },
+                    { label: tt('Timezone', 'المنطقة الزمنية'), value: ex ? `${ex.tz} (${off})` : tt('not available', 'غير متاح') },
+                    ...(ex ? [{ label: tt('Local time', 'الوقت المحلي'), value: loc }, { label: tt('Sunrise / sunset (local)', 'الشروق / الغروب (محلي)'), value: `${ex.sunrise} / ${ex.sunset}` }] : []),
+                    { label: tt('Magnetic variation', 'الانحراف المغناطيسي'), value: `${Math.abs(mv.decl).toFixed(2)}° ${mv.decl >= 0 ? 'E' : 'W'} (WMM2025)` },
+                ]} /></div>; })() : <p className="mb-muted">{tt(`No station data for ${res.icao} in the built-in airport list.`, `مفيش بيانات محطة لـ ${res.icao} في قائمة المطارات.`)}</p>}
+            <Caption>{tt('Position and elevation from OurAirports (may differ slightly from official AIP values). Magnetic variation is calculated from the WMM2025 model. Timezone and sun times from Open-Meteo.', 'الموقع والارتفاع من OurAirports (ممكن يختلف شوية عن الـAIP الرسمي). الانحراف المغناطيسي محسوب من نموذج WMM2025. المنطقة الزمنية والشروق من Open-Meteo.')}</Caption>
+        </Group>}
+        {asked && <Closing>{tt(`Last search: ${asked}. Times are UTC. Decoding is approximate; the raw text is authoritative.`, `آخر بحث: ${asked}. الأوقات UTC. الترجمة تقريبية.`)}</Closing>}
+        <Callout title={tt('Notice', 'تنبيه')} tone="warning">{tt('Quick reference only. Not a substitute for official sources, briefing and NOTAM for flight planning. NOTAM is not available in this version.', 'للمعلومة السريعة فقط. مش بديل للمصادر الرسمية والـ briefing وNOTAM في تخطيط الطيران. NOTAM مش متاح في النسخة دي.')}</Callout>
+    </div></div></FileCard>;
+}
