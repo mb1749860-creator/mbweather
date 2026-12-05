@@ -193,7 +193,7 @@ export function App() {
         {res && !res.error && !res.taf && <Callout title={tt('TAF not available', 'TAF غير متاح')} tone="warning">{tt(`No TAF for ${res.icao}. Not every airport issues one.`, `مفيش TAF لـ ${res.icao} (مش كل المطارات بتصدر TAF).`)}</Callout>}
         {res && !res.error && (() => { const eg = res.icao.startsWith('HE'); return <Group label={`NOTAM ${res.icao}`} heading>
             <div className="mb-links">
-                <a className="ui-btn mb-link" href={`https://notamet.com/notams/${res.icao}`} target="_blank" rel="noopener noreferrer">{tt(`Open NOTAM for ${res.icao}`, `افتح صفحة الـNOTAM`)}</a>
+                <a className="ui-btn mb-link" href={`https://notamet.com/notams/${res.icao}`} target="_blank" rel="noopener noreferrer">{tt(`Open NOTAM for ${res.icao}`, `افتح NOTAM لـ ${res.icao}`)}</a>
                 {eg && <a className="ui-btn ghost compact mb-link" href="https://www.nansceg.net/ais.html" target="_blank" rel="noopener noreferrer">{tt('Official source: Egypt AIS', 'المصدر الرسمي: AIS مصر')}</a>}
             </div>
             <Caption>{eg
