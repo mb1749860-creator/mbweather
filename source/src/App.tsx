@@ -191,6 +191,15 @@ export function App() {
             {tafIss && <Caption>{tt(`Issued ${hhmm(tafIss.getTime())}. All times UTC.`, `صدر ${hhmm(tafIss.getTime())}. كل الأوقات UTC.`)}</Caption>}
         </Group>}
         {res && !res.error && !res.taf && <Callout title={tt('TAF not available', 'TAF غير متاح')} tone="warning">{tt(`No TAF for ${res.icao}. Not every airport issues one.`, `مفيش TAF لـ ${res.icao} (مش كل المطارات بتصدر TAF).`)}</Callout>}
+        {res && !res.error && (() => { const eg = res.icao.startsWith('HE'); return <Group label={`NOTAM ${res.icao}`} heading>
+            <div className="mb-links">
+                <a className="ui-btn mb-link" href={`https://notamet.com/notams/${res.icao}`} target="_blank" rel="noopener noreferrer">{tt(`Open NOTAM for ${res.icao}`, `افتح NOTAM لـ ${res.icao}`)}</a>
+                {eg && <a className="ui-btn ghost compact mb-link" href="https://www.nansceg.net/ais.html" target="_blank" rel="noopener noreferrer">{tt('Official source: Egypt AIS', 'المصدر الرسمي: AIS مصر')}</a>}
+            </div>
+            <Caption>{eg
+                ? tt('Free NOTAM feeds do not cover Egyptian airports fully, so this page links out instead of listing them. Egypt AIS is the reference.', 'مصادر الـNOTAM المجانية مش بتغطي مطارات مصر بالكامل، عشان كده الصفحة بتوديك للمصدر بدل ما تعرض قائمة. الـAIS المصري هو المرجع.')
+                : tt('Free NOTAM feeds can be incomplete. The official publication is the reference.', 'مصادر الـNOTAM المجانية ممكن تكون ناقصة. النشرة الرسمية هي المرجع.')}</Caption>
+        </Group>; })()}
         {arch && res && !res.error && <Group label={`${tt('METAR archive', 'أرشيف METAR')} ${res.icao}`} heading>
             {arch.length === 0 ? <p className="mb-muted">{tt('No past reports found for this station.', 'مفيش تقارير سابقة للمحطة دي.')}</p> : <div dir="ltr">
                 {rows.map(r => { const c = atisCard(r.raw, res.icao); const d = decodeMetar(r.raw, 'en'); const w = d.items.find(x => x.label === 'Weather');
@@ -219,6 +228,6 @@ export function App() {
             <Caption>{tt('Position and elevation from OurAirports (may differ slightly from official AIP values). Magnetic variation is calculated from the WMM2025 model. Timezone and sun times from Open-Meteo.', 'الموقع والارتفاع من OurAirports (ممكن يختلف شوية عن الـAIP الرسمي). الانحراف المغناطيسي محسوب من نموذج WMM2025. المنطقة الزمنية والشروق من Open-Meteo.')}</Caption>
         </Group>}
         {asked && <Closing>{tt(`Last search: ${asked}. Times are UTC. Decoding is approximate; the raw text is authoritative.`, `آخر بحث: ${asked}. الأوقات UTC. الترجمة تقريبية.`)}</Closing>}
-        <Callout title={tt('Notice', 'تنبيه')} tone="warning">{tt('Quick reference only. Not a substitute for official sources, briefing and NOTAM for flight planning. NOTAM is not available in this version.', 'للمعلومة السريعة فقط. مش بديل للمصادر الرسمية والـ briefing وNOTAM في تخطيط الطيران. NOTAM مش متاح في النسخة دي.')}</Callout>
+        <Callout title={tt('Notice', 'تنبيه')} tone="warning">{tt('Quick reference only. Not a substitute for official sources, briefing and NOTAM for flight planning. NOTAM is linked, not listed: always check the official source.', 'للمعلومة السريعة فقط. مش بديل للمصادر الرسمية والـ briefing وNOTAM في تخطيط الطيران. الـNOTAM بتتفتح من المصدر مش بتتعرض هنا، راجع المصدر الرسمي دايماً.')}</Callout>
     </div></div></FileCard>;
 }
