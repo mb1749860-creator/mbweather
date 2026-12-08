@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Callout, Caption, Closing, FileButton, FileCard, Group, Header, TextField, Facts } from './ui';
 import { decodeMetar, atisCard, Lang } from './decode';
 import { decodeTafFull, tafIssued, tafValidEnd, stampToDate } from './taf';
 import { magVar } from './wmm';
+import { fetchNotams, Notam } from './notam';
 import { Sky } from './sky';
 
 type Result = { icao: string; metar: string | null; taf: string | null; error?: string };
@@ -82,6 +83,7 @@ async function fetchStation(icao: string): Promise<{ st: Station | null; extra: 
 
 const fmtCoord = (v: number, pos: string, neg: string) => `${Math.abs(v).toFixed(3)}° ${v >= 0 ? pos : neg}`;
 const hhmm = (ms: number) => { const d = new Date(ms); return `${String(d.getUTCDate()).padStart(2, '0')} ${d.toISOString().slice(11, 16)}Z`; };
+const hhmmss = (ms: number) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
 
 const CAT: Record<string, string> = { VFR: 'VFR', MVFR: 'MVFR', IFR: 'IFR', LIFR: 'LIFR' };
 const SAMPLES = ['HECA', 'HEGN', 'HESH', 'HEAX', 'OMDB', 'EGLL', 'KJFK'];
@@ -95,6 +97,10 @@ export function App() {
     const [arch, setArch] = useState<ArchRow[] | null>(null);
     const [archAll, setArchAll] = useState(false);
     const [sta, setSta] = useState<{ st: Station | null; extra: Extra } | null>(null);
+    const [nt, setNt] = useState<{ icao: string; items: Notam[]; at: number } | null>(null);
+    const [ntOpen, setNtOpen] = useState<Record<string, boolean>>({});
+    const [ntAll, setNtAll] = useState(false);
+    const reqId = useRef(0);
     const en = lang === 'en';
     const [now, setNow] = useState(Date.now());
     useEffect(() => { const i = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(i); }, []);
@@ -104,11 +110,16 @@ export function App() {
         const icao = (c ?? code).trim().toUpperCase();
         setCode(icao);
         if (!/^[A-Z0-9]{4}$/.test(icao)) { setRes({ icao, metar: null, taf: null, error: 'BAD' }); return; }
+        const my = ++reqId.current;
         setBusy(true); setAsked(icao);
         setArch(null); setSta(null); setArchAll(false);
+        setNt(null); setNtOpen({}); setNtAll(false);
         try {
             const r = await lookup(icao);
             setRes(r);
+            if (!r.error) void fetchNotams(icao)
+                .then(items => { if (reqId.current === my) setNt({ icao, items, at: Date.now() }); })
+                .catch(() => { if (reqId.current === my) setNt(null); });
             void fetchArchive(icao, r.metar).then(setArch).catch(() => setArch([]));
             void fetchStation(icao).then(setSta).catch(() => setSta({ st: null, extra: null }));
         } finally { setBusy(false); }
@@ -191,6 +202,42 @@ export function App() {
             {tafIss && <Caption>{tt(`Issued ${hhmm(tafIss.getTime())}. All times UTC.`, `صدر ${hhmm(tafIss.getTime())}. كل الأوقات UTC.`)}</Caption>}
         </Group>}
         {res && !res.error && !res.taf && <Callout title={tt('TAF not available', 'TAF غير متاح')} tone="warning">{tt(`No TAF for ${res.icao}. Not every airport issues one.`, `مفيش TAF لـ ${res.icao} (مش كل المطارات بتصدر TAF).`)}</Callout>}
+        {nt && res && !res.error && nt.icao === res.icao && (() => {
+            const eg = res.icao.startsWith('HE');
+            const shown = ntAll ? nt.items : nt.items.slice(0, 8);
+            return <Group label={`NOTAM ${res.icao}`} heading>
+                <div className="mb-nt-note">
+                    <span className="mb-nt-badge">{eg ? tt('International NOTAMs only', 'إشعارات دولية فقط') : tt('Third-party NOTAM feed', 'مصدر NOTAM خارجي')}</span>
+                    <span className="mb-nt-sub">{tt('Not a full briefing', 'مش بريفينج كامل')}</span>
+                </div>
+                {nt.items.length === 0
+                    ? <p className="mb-muted">{eg
+                        ? tt(`No international NOTAMs are listed for ${res.icao} right now. Local and operational NOTAMs are not covered here, so check the official source before you fly.`, `مفيش إشعارات دولية مسجّلة لـ ${res.icao} دلوقتي. الإشعارات المحلية والتشغيلية مش موجودة هنا، فشوف المصدر الرسمي قبل الطيران.`)
+                        : tt(`No NOTAMs are listed for ${res.icao} in this feed right now. It may not cover this country, so check the official source.`, `مفيش إشعارات مسجّلة لـ ${res.icao} في المصدر ده دلوقتي. ممكن يكون مش بيغطي البلد دي، فشوف المصدر الرسمي.`)}</p>
+                    : <div className="mb-nt-list">{shown.map(n => {
+                        const key = `${res.icao}:${n.number}`;
+                        const open = !!ntOpen[key];
+                        const long = n.body.length > 150;
+                        return <div key={key} className="mb-nt">
+                            <div className="mb-nt-top">
+                                <span className="mb-nt-no" dir="ltr">{n.number}</span>
+                                {(n.subject || n.condition) && <span className="mb-nt-tag">{n.subject}{n.subject && n.condition ? ' · ' : ''}{n.condition}</span>}
+                            </div>
+                            {n.validity && <div className="mb-nt-val" dir="ltr">{n.validity}</div>}
+                            <p className={`mb-nt-desc${open ? ' open' : ''}`} dir="ltr">{n.body}</p>
+                            {long && <FileButton variant="ghost" compact onClick={() => setNtOpen(p => ({ ...p, [key]: !p[key] }))}>{open ? tt('Show less', 'أقل') : tt('Show more', 'المزيد')}</FileButton>}
+                        </div>;
+                    })}</div>}
+                {nt.items.length > 8 && !ntAll && <FileButton variant="ghost" compact onClick={() => setNtAll(true)}>{tt(`Show all ${nt.items.length} NOTAMs`, `اعرض كل الـ${nt.items.length} إشعار`)}</FileButton>}
+                <div className="mb-nt-foot">
+                    <span>{tt(`Last checked ${hhmmss(nt.at)}`, `آخر تحديث ${hhmmss(nt.at)}`)}</span>
+                    <a className="mb-nt-ais" href="https://www.nansceg.net/ais.html" target="_blank" rel="noopener noreferrer">{tt('Egypt AIS (official)', 'AIS مصر (رسمي)')}</a>
+                </div>
+                <Caption>{eg
+                    ? tt('Free third-party feed of international-traffic NOTAMs. Local and operational NOTAMs are missing, so this is not a briefing. Egypt AIS is the reference. Text is shown in English as published.', 'مصدر مجاني خارجي لإشعارات الطيران الدولي. الإشعارات المحلية والتشغيلية ناقصة، فالده مش بريفينج. المرجع هو AIS مصر. النص معروض بالإنجليزي زي ما اتنشر.')
+                    : tt('Free third-party feed, may be incomplete. The official AIS of the country is the reference. Text is shown in English as published.', 'مصدر مجاني خارجي، وممكن يكون ناقص. المرجع هو AIS الرسمي بتاع البلد. النص معروض بالإنجليزي زي ما اتنشر.')}</Caption>
+            </Group>;
+        })()}
         {arch && res && !res.error && <Group label={`${tt('METAR archive', 'أرشيف METAR')} ${res.icao}`} heading>
             {arch.length === 0 ? <p className="mb-muted">{tt('No past reports found for this station.', 'مفيش تقارير سابقة للمحطة دي.')}</p> : <div dir="ltr">
                 {rows.map(r => { const c = atisCard(r.raw, res.icao); const d = decodeMetar(r.raw, 'en'); const w = d.items.find(x => x.label === 'Weather');
@@ -219,6 +266,6 @@ export function App() {
             <Caption>{tt('Position and elevation from OurAirports (may differ slightly from official AIP values). Magnetic variation is calculated from the WMM2025 model. Timezone and sun times from Open-Meteo.', 'الموقع والارتفاع من OurAirports (ممكن يختلف شوية عن الـAIP الرسمي). الانحراف المغناطيسي محسوب من نموذج WMM2025. المنطقة الزمنية والشروق من Open-Meteo.')}</Caption>
         </Group>}
         {asked && <Closing>{tt(`Last search: ${asked}. Times are UTC. Decoding is approximate; the raw text is authoritative.`, `آخر بحث: ${asked}. الأوقات UTC. الترجمة تقريبية.`)}</Closing>}
-        <Callout title={tt('Notice', 'تنبيه')} tone="warning">{tt('Quick reference only. Not a substitute for official sources, briefing and NOTAM for flight planning. NOTAM is not available in this version.', 'للمعلومة السريعة فقط. مش بديل للمصادر الرسمية والـ briefing وNOTAM في تخطيط الطيران. NOTAM مش متاح في النسخة دي.')}</Callout>
+        <Callout title={tt('Notice', 'تنبيه')} tone="warning">{tt('Quick reference only. Not a substitute for official sources, briefing and NOTAM for flight planning. The NOTAM section lists international traffic only.', 'للمعلومة السريعة فقط. مش بديل للمصادر الرسمية والـ briefing وNOTAM في تخطيط الطيران. قسم الـNOTAM بيعرض الإشعارات الدولية بس.')}</Callout>
     </div></div></FileCard>;
 }
