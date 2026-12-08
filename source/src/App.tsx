@@ -230,8 +230,8 @@ export function App() {
                     })}</div>}
                 {nt.items.length > 8 && !ntAll && <FileButton variant="ghost" compact onClick={() => setNtAll(true)}>{tt(`Show all ${nt.items.length} NOTAMs`, `اعرض كل الـ${nt.items.length} إشعار`)}</FileButton>}
                 <div className="mb-nt-foot">
-                    <span>{tt(`Last checked ${hhmmss(nt.at)}`, `آخر تحديث ${hhmmss(nt.at)}`)}</span>
-                    <a className="mb-nt-ais" href="https://www.nansceg.net/ais.html" target="_blank" rel="noopener noreferrer">{tt('Egypt AIS (official)', 'AIS مصر (رسمي)')}</a>
+                    <span>{tt('Last checked', 'آخر تحديث')} <span className="mb-nt-time" dir="ltr">{hhmmss(nt.at)}</span></span>
+                    <a className="mb-nt-ais" href="https://www.nansceg.net/ais.html" target="_blank" rel="noopener noreferrer">{tt('Egypt AIS (official)', 'AIS مصر الرسمي')}</a>
                 </div>
                 <Caption>{eg
                     ? tt('Free third-party feed of international-traffic NOTAMs. Local and operational NOTAMs are missing, so this is not a briefing. Egypt AIS is the reference. Text is shown in English as published.', 'مصدر مجاني خارجي لإشعارات الطيران الدولي. الإشعارات المحلية والتشغيلية ناقصة، فالده مش بريفينج. المرجع هو AIS مصر. النص معروض بالإنجليزي زي ما اتنشر.')
